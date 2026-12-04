@@ -2,8 +2,13 @@
 const HORARO_USER = "rtaij";
 /** 1ページに表示するゲーム数の上限 */
 let LIST_PAGENATION_NUM = 11;
+/**
+ * 描画に使うフォント
+ * M+ に含まれない文字(例: 霆, 匣)は Noto Sans JP (Google Fonts, Bold) にフォールバックする
+ */
+const FONT_FAMILY = `"MPLUS1p-Bold", "Noto Sans JP", sans-serif`;
 /** eventId未指定時のリダイレクト */
-const REDIRECT_QUERY = "?eventId=rtaijw2025";
+const REDIRECT_QUERY = "?eventId=rtaijw2026";
 
 const loadImage = (src) => {
   return new Promise((resolve, reject) => {
@@ -37,6 +42,10 @@ const parseParam = () => {
   return eventId;
 }
 
+/**
+ * Horaroからゲーム情報を取得
+ * @deprecated Horaro APIは終了した(410 "The API is not available in this archive anymore.")ため使用不可。getTrackerを使うこと
+ */
 const getHoraro = async (user, eventId) => {
 
   // データ取得
@@ -92,36 +101,56 @@ const getHoraro = async (user, eventId) => {
 }
 
 /**
- * Trackerからゲーム情報を取得
- * @param {string} eventId 8とか 
+ * 日時をJSTの日付キー(YYYY-MM-DD)に変換
+ * @param {string} str 日時の文字列
  */
-const getTracker = async (eventId) => {
-  const url = `https://tracker.rtain.jp/search/?type=run&event=${eventId}`;
-  // const res = await (await fetch(url)).json();
-  const res = await (await fetch("./test/tracker.json")).json();
+const toJstDayKey = (str) => {
+  const d = new Date(new Date(str).getTime() + 9 * 60 * 60 * 1000);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Trackerからゲーム情報を取得
+ * Horaro APIが終了(410 Gone)したため、w2026以降はこちらを使用する
+ * @param {string} eventShort イベントの短縮名 (例: rtaijw2026)
+ */
+const getTracker = async (eventShort) => {
+  // trackerはCORS非対応なのでrtain.jpのプロキシ経由で取得
+  const trackerUrl = `https://tracker.rtain.jp/search/?type=run&eventshort=${eventShort}`;
+  const url = `https://rtain.jp/api/ajax/index.php?url=${encodeURIComponent(trackerUrl)}`;
+  const res = await (await fetch(url)).json();
+  // const res = await (await fetch("./test/tracker.json")).json();
+
+  if (!Array.isArray(res)) {
+    throw new Error(`tracker API error: ${JSON.stringify(res)}`);
+  }
 
   // 必要なデータを抽出
-  const tmplist = res.map(item => {
-    const { name, category, deprecated_runners } = item.fields;
+  const tmplist = res
+    // 開始時刻が未定のもの(予備枠など)は除外
+    .filter(item => item.fields.starttime && item.fields.order !== null)
+    .sort((a, b) => a.fields.order - b.fields.order)
+    .map(item => {
+      const { name, category, deprecated_runners } = item.fields;
 
-    /** @example "2023-08-10T12:00:00+09:00" */
-    const starttime = item.fields.starttime;
+      /** @example "2026-12-25T06:00:00Z" */
+      const starttime = item.fields.starttime;
 
-    return {
-      gameName: name,
-      category: category,
-      runners: deprecated_runners,
-      scheduled: starttime
-    }
-  });
+      return {
+        gameName: (name || "").trim(),
+        category: (category || "").trim(),
+        runners: (deprecated_runners || "").trim(),
+        scheduled: starttime
+      }
+    });
 
   /** @type {object[][]} ゲームリスト。日付ごとの２次元配列 */
   let list = [];
-  /** @type {Day[]} 日のリスト。日付更新用トリガーとして記録 */
+  /** @type {string[]} 日のリスト(JST)。日付更新用トリガーとして記録 */
   const dateList = [];
   let index = -1;
   for (const item of tmplist) {
-    const day = new Date(item.scheduled).getDate();
+    const day = toJstDayKey(item.scheduled);
     if (!dateList.includes(day)) {
       dateList.push(day);
       index++;
@@ -206,10 +235,11 @@ const drawString = (ctx, font, textAlign, textBaseline, color, text, x, y) => {
  * @returns "8/10(木)" みたいな形式
  */
 const toDateStr = (str) => {
-  const d = new Date(str);
-  const month = d.getMonth() + 1;
-  const day = d.getDate();
-  const date = ["日", "月", "火", "水", "木", "金", "土"][d.getDay()]
+  // trackerの時刻はUTCなので、閲覧環境のタイムゾーンに依らずJSTで表示する
+  const d = new Date(new Date(str).getTime() + 9 * 60 * 60 * 1000);
+  const month = d.getUTCMonth() + 1;
+  const day = d.getUTCDate();
+  const date = ["日", "月", "火", "水", "木", "金", "土"][d.getUTCDay()]
 
   return `${month}/${day}(${date})`;
 }
@@ -228,7 +258,7 @@ const calcFontSize = (text, fontFamily, maxFontsize, minFontsize, maxWidth) => {
   while (dom.firstChild) {
     dom.removeChild(dom.firstChild);
   }
-  dom.innerHTML = text;
+  dom.textContent = text;
   dom.style.width = "fit-content";
   dom.style.fontFamily = fontFamily;
   dom.style.fontSize = `${maxFontsize}px`;
@@ -262,6 +292,22 @@ const draw = async () => {
   const isMultiPage = gameList[dayIndex].length > LIST_PAGENATION_NUM;
   const date = toDateStr(targetGames[0].scheduled)
 
+  // フォントの読み込み完了を待つ(未完了のままcanvasに描くと代替フォントで描画されてしまう)
+  // Noto Sans JP は unicode-range で分割配信されているので、描画する文字を含む分だけ読み込む
+  const drawTexts = [
+    "0123456789日目-",
+    date,
+    ...targetGames.map(game => `${game.gameName}${game.category} / Runner: ${game.runners}`),
+  ].join("");
+  try {
+    await Promise.all([
+      document.fonts.load(`30px "MPLUS1p-Bold"`, drawTexts),
+      document.fonts.load(`30px "Noto Sans JP"`, drawTexts),
+    ]);
+  } catch (e) {
+    console.error("font load error", e);
+  }
+
   const HEADER_HEIGHT = 250;
   const FOOTER_HEIGHT = 50 - 10;
   const WIDTH = 800;
@@ -290,14 +336,14 @@ const draw = async () => {
   const TEXT_COLOR = "rgb(57,38,31)";
   // x日目
   if (!isMultiPage) {
-    drawString(ctx, `100px MPLUS1p-Bold`, "center", "bottom", TEXT_COLOR, Number(dayIndex) + 1, 600, 45 + 94); // ほんとは85だけど下が揃わないので
-    drawString(ctx, `40px MPLUS1p-Bold`, "left", "bottom", TEXT_COLOR, "日目", 640, 45 + 85);
+    drawString(ctx, `100px ${FONT_FAMILY}`, "center", "bottom", TEXT_COLOR, Number(dayIndex) + 1, 600, 45 + 94); // ほんとは85だけど下が揃わないので
+    drawString(ctx, `40px ${FONT_FAMILY}`, "left", "bottom", TEXT_COLOR, "日目", 640, 45 + 85);
   } else {
-    drawString(ctx, `100px MPLUS1p-Bold`, "center", "bottom", TEXT_COLOR, Number(dayIndex) + 1, 580, 45 + 94); // ほんとは85だけど下が揃わないので
-    drawString(ctx, `40px MPLUS1p-Bold`, "left", "bottom", TEXT_COLOR, `日目-${pageIndex + 1}`, 620, 45 + 85);
+    drawString(ctx, `100px ${FONT_FAMILY}`, "center", "bottom", TEXT_COLOR, Number(dayIndex) + 1, 580, 45 + 94); // ほんとは85だけど下が揃わないので
+    drawString(ctx, `40px ${FONT_FAMILY}`, "left", "bottom", TEXT_COLOR, `日目-${pageIndex + 1}`, 620, 45 + 85);
   }
   // 日付
-  drawString(ctx, `30px MPLUS1p-Bold`, "center", "bottom", TEXT_COLOR, date, 650, 150 + 35);
+  drawString(ctx, `30px ${FONT_FAMILY}`, "center", "bottom", TEXT_COLOR, date, 650, 150 + 35);
 
   // ゲームリスト
   for (let i = 0; i < targetGames.length; i++) {
@@ -315,7 +361,7 @@ const draw = async () => {
     console.log(`----------------------\n ${game.gameName}`);
     // ゲーム情報
     const title_y = y + 30;
-    const fontFamily = "MPLUS1p-Bold";
+    const fontFamily = FONT_FAMILY;
     let text = game.gameName;
     let size = calcFontSize(text, fontFamily, 30, 10, 700);
     drawString(ctx, `${size}px ${fontFamily}`, "center", "middle", TEXT_COLOR, text, center_x, title_y);
@@ -334,8 +380,9 @@ const init = async () => {
   console.log("init");
   const eventId = parseParam();
 
-  gameList = await getHoraro(HORARO_USER, eventId);
-  // gameList = await getTracker(eventId);
+  // Horaro APIは終了したのでtrackerから取得する
+  // gameList = await getHoraro(HORARO_USER, eventId);
+  gameList = await getTracker(eventId);
   console.log(gameList);
   insertSelectDays();
   replaceSelectPage();
