@@ -44,7 +44,7 @@ const parseParam = () => {
 
 /**
  * Horaroからゲーム情報を取得
- * @deprecated Horaro APIは終了した(410 "The API is not available in this archive anymore.")ため使用不可。getTrackerを使うこと
+ * @deprecated Horaro APIは終了した(410 "The API is not available in this archive anymore.")ため使用不可。getScheduleを使うこと
  */
 const getHoraro = async (user, eventId) => {
 
@@ -109,40 +109,61 @@ const toJstDayKey = (str) => {
   return d.toISOString().slice(0, 10);
 }
 
-/**
- * Trackerからゲーム情報を取得
- * Horaro APIが終了(410 Gone)したため、w2026以降はこちらを使用する
- * @param {string} eventShort イベントの短縮名 (例: rtaijw2026)
- */
-const getTracker = async (eventShort) => {
-  // trackerはCORS非対応なのでrtain.jpのプロキシ経由で取得
-  const trackerUrl = `https://tracker.rtain.jp/search/?type=run&eventshort=${eventShort}`;
-  const url = `https://rtain.jp/api/ajax/index.php?url=${encodeURIComponent(trackerUrl)}`;
-  const res = await (await fetch(url)).json();
-  // const res = await (await fetch("./test/tracker.json")).json();
+/** rtain.jp のスケジュールページのデータ置き場 */
+const SCHEDULE_DATA_BASE_URL = "https://rtain.jp/schedule/data/";
 
-  if (!Array.isArray(res)) {
-    throw new Error(`tracker API error: ${JSON.stringify(res)}`);
+/**
+ * rtain.jp のスケジュールページのデータ(JSON)を取得
+ * CORS非対応なのでrtain.jpのプロキシ経由で取得する
+ * @param {string} file ファイル名 (例: events.json)
+ */
+const fetchScheduleData = async (file) => {
+  // スケジュールは進行にあわせて更新されるので、キャッシュされないようにする
+  const dataUrl = `${SCHEDULE_DATA_BASE_URL}${file}?_=${Date.now()}`;
+  const url = `https://rtain.jp/api/ajax/index.php?url=${encodeURIComponent(dataUrl)}`;
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    throw new Error(`schedule data error: HTTP ${res.status} ${dataUrl}`);
+  }
+  return await res.json();
+}
+
+/**
+ * rtain.jp のスケジュールページ(https://rtain.jp/schedule/)と同じデータからゲーム情報を取得
+ * 本番中は実際の進行にあわせてこのデータが更新される
+ * 各ゲームの開始時刻は、スケジュールページと同様に
+ * イベント開始時刻から予定タイム(estimateSeconds)+セットアップ時間(setupSeconds)を積み上げて求める
+ * @param {string} eventId イベントID (例: rtaijw2026)
+ */
+const getSchedule = async (eventId) => {
+  // イベント一覧からスケジュールのファイル名を引く
+  let scheduleFile = `${eventId}.json`;
+  try {
+    const events = await fetchScheduleData("events.json");
+    const event = (events.events || []).find(item => item.id === eventId);
+    if (event && event.scheduleFile) {
+      scheduleFile = event.scheduleFile;
+    }
+  } catch (e) {
+    console.error("events.json load error", e);
   }
 
-  // 必要なデータを抽出
-  const tmplist = res
-    // 開始時刻が未定のもの(予備枠など)は除外
-    .filter(item => item.fields.starttime && item.fields.order !== null)
-    .sort((a, b) => a.fields.order - b.fields.order)
-    .map(item => {
-      const { name, category, deprecated_runners } = item.fields;
+  const res = await fetchScheduleData(scheduleFile);
+  // const res = await (await fetch("./test/schedule.json")).json();
 
-      /** @example "2026-12-25T06:00:00Z" */
-      const starttime = item.fields.starttime;
+  // 開始時刻を計算しつつ必要なデータを抽出
+  let time = Date.parse(res.event.startsAt);
+  const tmplist = res.runs.map(run => {
+    const scheduled = new Date(time).toISOString();
+    time += (run.estimateSeconds + run.setupSeconds) * 1000;
 
-      return {
-        gameName: (name || "").trim(),
-        category: (category || "").trim(),
-        runners: (deprecated_runners || "").trim(),
-        scheduled: starttime
-      }
-    });
+    return {
+      gameName: (run.game || "").trim(),
+      category: (run.category || "").trim(),
+      runners: (run.runners || []).map(runner => runner.name.trim()).join(", "),
+      scheduled,
+    }
+  });
 
   /** @type {object[][]} ゲームリスト。日付ごとの２次元配列 */
   let list = [];
@@ -235,7 +256,7 @@ const drawString = (ctx, font, textAlign, textBaseline, color, text, x, y) => {
  * @returns "8/10(木)" みたいな形式
  */
 const toDateStr = (str) => {
-  // trackerの時刻はUTCなので、閲覧環境のタイムゾーンに依らずJSTで表示する
+  // 時刻はUTCで扱っているので、閲覧環境のタイムゾーンに依らずJSTで表示する
   const d = new Date(new Date(str).getTime() + 9 * 60 * 60 * 1000);
   const month = d.getUTCMonth() + 1;
   const day = d.getUTCDate();
@@ -380,9 +401,10 @@ const init = async () => {
   console.log("init");
   const eventId = parseParam();
 
-  // Horaro APIは終了したのでtrackerから取得する
+  // Horaro APIは終了したので、rtain.jpのスケジュールページのデータから取得する
+  // (trackerは本番中の進行にあわせた更新がされないので使わない)
   // gameList = await getHoraro(HORARO_USER, eventId);
-  gameList = await getTracker(eventId);
+  gameList = await getSchedule(eventId);
   console.log(gameList);
   insertSelectDays();
   replaceSelectPage();
