@@ -2,6 +2,11 @@
 const HORARO_USER = "rtaij";
 /** 1ページに表示するゲーム数の上限 */
 let LIST_PAGENATION_NUM = 11;
+/**
+ * 描画に使うフォント
+ * M+ に含まれない文字(例: 霆, 匣)は Noto Sans JP (Google Fonts, Bold) にフォールバックする
+ */
+const FONT_FAMILY = `"MPLUS1p-Bold", "Noto Sans JP", sans-serif`;
 /** eventId未指定時のリダイレクト */
 const REDIRECT_QUERY = "?eventId=rtaijw2026";
 
@@ -253,7 +258,7 @@ const calcFontSize = (text, fontFamily, maxFontsize, minFontsize, maxWidth) => {
   while (dom.firstChild) {
     dom.removeChild(dom.firstChild);
   }
-  dom.innerHTML = text;
+  dom.textContent = text;
   dom.style.width = "fit-content";
   dom.style.fontFamily = fontFamily;
   dom.style.fontSize = `${maxFontsize}px`;
@@ -274,13 +279,6 @@ const calcFontSize = (text, fontFamily, maxFontsize, minFontsize, maxWidth) => {
 
 /** canvas描画 */
 const draw = async () => {
-  // フォントの読み込み完了を待つ(未完了のままcanvasに描くと代替フォントで描画されてしまう)
-  try {
-    await document.fonts.load("30px MPLUS1p-Bold", "日目");
-  } catch (e) {
-    console.error("font load error", e);
-  }
-
   /** @type {HTMLCanvasElement} */
   const canvas = document.getElementById("gamelist");
   const dayIndex = Number(document.getElementById("day").value);
@@ -293,6 +291,22 @@ const draw = async () => {
   const targetGameLen = targetGames.length;
   const isMultiPage = gameList[dayIndex].length > LIST_PAGENATION_NUM;
   const date = toDateStr(targetGames[0].scheduled)
+
+  // フォントの読み込み完了を待つ(未完了のままcanvasに描くと代替フォントで描画されてしまう)
+  // Noto Sans JP は unicode-range で分割配信されているので、描画する文字を含む分だけ読み込む
+  const drawTexts = [
+    "0123456789日目-",
+    date,
+    ...targetGames.map(game => `${game.gameName}${game.category} / Runner: ${game.runners}`),
+  ].join("");
+  try {
+    await Promise.all([
+      document.fonts.load(`30px "MPLUS1p-Bold"`, drawTexts),
+      document.fonts.load(`30px "Noto Sans JP"`, drawTexts),
+    ]);
+  } catch (e) {
+    console.error("font load error", e);
+  }
 
   const HEADER_HEIGHT = 250;
   const FOOTER_HEIGHT = 50 - 10;
@@ -322,14 +336,14 @@ const draw = async () => {
   const TEXT_COLOR = "rgb(57,38,31)";
   // x日目
   if (!isMultiPage) {
-    drawString(ctx, `100px MPLUS1p-Bold`, "center", "bottom", TEXT_COLOR, Number(dayIndex) + 1, 600, 45 + 94); // ほんとは85だけど下が揃わないので
-    drawString(ctx, `40px MPLUS1p-Bold`, "left", "bottom", TEXT_COLOR, "日目", 640, 45 + 85);
+    drawString(ctx, `100px ${FONT_FAMILY}`, "center", "bottom", TEXT_COLOR, Number(dayIndex) + 1, 600, 45 + 94); // ほんとは85だけど下が揃わないので
+    drawString(ctx, `40px ${FONT_FAMILY}`, "left", "bottom", TEXT_COLOR, "日目", 640, 45 + 85);
   } else {
-    drawString(ctx, `100px MPLUS1p-Bold`, "center", "bottom", TEXT_COLOR, Number(dayIndex) + 1, 580, 45 + 94); // ほんとは85だけど下が揃わないので
-    drawString(ctx, `40px MPLUS1p-Bold`, "left", "bottom", TEXT_COLOR, `日目-${pageIndex + 1}`, 620, 45 + 85);
+    drawString(ctx, `100px ${FONT_FAMILY}`, "center", "bottom", TEXT_COLOR, Number(dayIndex) + 1, 580, 45 + 94); // ほんとは85だけど下が揃わないので
+    drawString(ctx, `40px ${FONT_FAMILY}`, "left", "bottom", TEXT_COLOR, `日目-${pageIndex + 1}`, 620, 45 + 85);
   }
   // 日付
-  drawString(ctx, `30px MPLUS1p-Bold`, "center", "bottom", TEXT_COLOR, date, 650, 150 + 35);
+  drawString(ctx, `30px ${FONT_FAMILY}`, "center", "bottom", TEXT_COLOR, date, 650, 150 + 35);
 
   // ゲームリスト
   for (let i = 0; i < targetGames.length; i++) {
@@ -347,7 +361,7 @@ const draw = async () => {
     console.log(`----------------------\n ${game.gameName}`);
     // ゲーム情報
     const title_y = y + 30;
-    const fontFamily = "MPLUS1p-Bold";
+    const fontFamily = FONT_FAMILY;
     let text = game.gameName;
     let size = calcFontSize(text, fontFamily, 30, 10, 700);
     drawString(ctx, `${size}px ${fontFamily}`, "center", "middle", TEXT_COLOR, text, center_x, title_y);
