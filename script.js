@@ -274,6 +274,13 @@ const calcFontSize = (text, fontFamily, maxFontsize, minFontsize, maxWidth) => {
 
 /** canvas描画 */
 const draw = async () => {
+  // フォントの読み込み完了を待つ(未完了のままcanvasに描くと代替フォントで描画されてしまう)
+  try {
+    await document.fonts.load("30px MPLUS1p-Bold", "日目");
+  } catch (e) {
+    console.error("font load error", e);
+  }
+
   /** @type {HTMLCanvasElement} */
   const canvas = document.getElementById("gamelist");
   const dayIndex = Number(document.getElementById("day").value);
